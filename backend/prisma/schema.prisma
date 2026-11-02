@@ -1,0 +1,407 @@
+// GönüllüNet veritabanı şeması (MySQL / MariaDB)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  VOLUNTEER
+  ASSOCIATION_MANAGER
+  SUPERADMIN
+}
+
+enum AssociationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum MembershipApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+enum MembershipStatus {
+  ACTIVE
+  LEFT
+}
+
+enum JobStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+  CANCELLED
+}
+
+enum JobApplicationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+  COMPLETED
+}
+
+enum ConsentPurpose {
+  MEMBERSHIP_APPLICATION
+  JOB_APPLICATION
+}
+
+enum ReportStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(VOLUNTEER)
+  isActive     Boolean  @default(true)
+  // Çıkışta artırılır; eski JWT'ler geçersiz olur.
+  tokenVersion Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  profile               VolunteerProfile?
+  managerOf             AssociationManager[]
+  associationApps       AssociationApplication[]  @relation("SubmittedBy")
+  reviewedAssocApps     AssociationApplication[]  @relation("ReviewedBy")
+  membershipApps        MembershipApplication[]   @relation("MembershipApplicant")
+  decidedMembershipApps MembershipApplication[]   @relation("MembershipDecider")
+  memberships           Membership[]
+  jobApplications       JobApplication[]          @relation("JobApplicant")
+  decidedJobApps        JobApplication[]          @relation("JobDecider")
+  favorites             Favorite[]
+  consents              ProfileConsent[]
+  consentLogs           ConsentLog[]
+  experiences           VolunteerExperience[]
+  activities            VolunteerActivity[]       @relation("ActivityVolunteer")
+  verifiedActivities    VolunteerActivity[]       @relation("ActivityVerifier")
+  notifications         Notification[]
+  auditLogs             AuditLog[]
+  reports               ContentReport[]           @relation("Reporter")
+  resolvedReports       ContentReport[]           @relation("Resolver")
+}
+
+model VolunteerProfile {
+  id         Int      @id @default(autoincrement())
+  userId     Int      @unique
+  firstName  String   @db.VarChar(80)
+  lastName   String   @db.VarChar(80)
+  phone      String?  @db.VarChar(30)
+  city       String?  @db.VarChar(80)
+  profession String?  @db.VarChar(120)
+  skills     Json?
+  interests  Json?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Category {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique @db.VarChar(80)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  associations Association[]
+  jobs         VolunteerJob[]
+}
+
+model Association {
+  id               Int               @id @default(autoincrement())
+  name             String            @db.VarChar(160)
+  description      String            @db.Text
+  categoryId       Int
+  city             String            @db.VarChar(80)
+  address          String?           @db.VarChar(255)
+  contactEmail     String            @db.VarChar(160)
+  contactPhone     String?           @db.VarChar(30)
+  website          String?           @db.VarChar(255)
+  verificationInfo String?           @db.Text
+  logoPath         String?           @db.VarChar(255)
+  coverPath        String?           @db.VarChar(255)
+  status           AssociationStatus @default(PENDING)
+  rejectionReason  String?           @db.Text
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  category     Category                 @relation(fields: [categoryId], references: [id])
+  managers     AssociationManager[]
+  applications AssociationApplication[]
+  membershipApps MembershipApplication[]
+  memberships  Membership[]
+  jobs         VolunteerJob[]
+  activities   VolunteerActivity[]
+  consents     ProfileConsent[]
+  reports      ContentReport[]
+
+  @@index([status])
+  @@index([city])
+  @@index([categoryId])
+}
+
+// Kullanıcı ile dernek arasındaki yönetici ilişkisi (ileride birden fazla yönetici desteklenir)
+model AssociationManager {
+  id            Int      @id @default(autoincrement())
+  userId        Int
+  associationId Int
+  createdAt     DateTime @default(now())
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  association Association @relation(fields: [associationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, associationId])
+  @@index([associationId])
+}
+
+// Dernek kayıt başvurusu (inceleme kaydı); Association.status ile birlikte güncellenir
+model AssociationApplication {
+  id               Int               @id @default(autoincrement())
+  associationId    Int               @unique
+  submittedById    Int
+  status           AssociationStatus @default(PENDING)
+  rejectionReason  String?           @db.Text
+  reviewedById     Int?
+  reviewedAt       DateTime?
+  createdAt        DateTime          @default(now())
+
+  association Association @relation(fields: [associationId], references: [id], onDelete: Cascade)
+  submittedBy User        @relation("SubmittedBy", fields: [submittedById], references: [id])
+  reviewedBy  User?       @relation("ReviewedBy", fields: [reviewedById], references: [id])
+
+  @@index([status])
+}
+
+model MembershipApplication {
+  id            Int                         @id @default(autoincrement())
+  userId        Int
+  associationId Int
+  status        MembershipApplicationStatus @default(PENDING)
+  message       String?                     @db.VarChar(500)
+  // Yalnızca PENDING iken "userId:associationId"; MySQL'de kısmi unique olmadığı için kullanılır.
+  pendingKey    String?                     @unique
+  decidedById   Int?
+  decidedAt     DateTime?
+  createdAt     DateTime                    @default(now())
+  updatedAt     DateTime                    @updatedAt
+
+  user        User        @relation("MembershipApplicant", fields: [userId], references: [id], onDelete: Cascade)
+  association Association @relation(fields: [associationId], references: [id], onDelete: Cascade)
+  decidedBy   User?       @relation("MembershipDecider", fields: [decidedById], references: [id])
+
+  @@index([associationId, status])
+  @@index([userId])
+}
+
+model Membership {
+  id            Int              @id @default(autoincrement())
+  userId        Int
+  associationId Int
+  status        MembershipStatus @default(ACTIVE)
+  // Yalnızca ACTIVE iken "userId:associationId" => aynı dernekte tek aktif üyelik
+  activeKey     String?          @unique
+  joinedAt      DateTime         @default(now())
+  leftAt        DateTime?
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  association Association @relation(fields: [associationId], references: [id], onDelete: Cascade)
+
+  @@index([associationId, status])
+  @@index([userId])
+}
+
+model VolunteerJob {
+  id                  Int       @id @default(autoincrement())
+  associationId       Int
+  title               String    @db.VarChar(200)
+  description         String    @db.Text
+  categoryId          Int
+  city                String    @db.VarChar(80)
+  startDate           DateTime
+  endDate             DateTime
+  applicationDeadline DateTime
+  quota               Int
+  requiredSkills      Json?
+  conditions          String?   @db.Text
+  status              JobStatus @default(DRAFT)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  association  Association        @relation(fields: [associationId], references: [id], onDelete: Cascade)
+  category     Category           @relation(fields: [categoryId], references: [id])
+  applications JobApplication[]
+  favorites    Favorite[]
+  activities   VolunteerActivity[]
+  reports      ContentReport[]
+
+  @@index([associationId, status])
+  @@index([status, startDate])
+  @@index([city])
+  @@index([categoryId])
+}
+
+model JobApplication {
+  id          Int                  @id @default(autoincrement())
+  userId      Int
+  jobId       Int
+  status      JobApplicationStatus @default(PENDING)
+  message     String?              @db.VarChar(500)
+  decisionNote String?             @db.VarChar(500)
+  decidedById Int?
+  decidedAt   DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  user      User         @relation("JobApplicant", fields: [userId], references: [id], onDelete: Cascade)
+  job       VolunteerJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  decidedBy User?        @relation("JobDecider", fields: [decidedById], references: [id])
+  activity  VolunteerActivity?
+
+  // Mükerrer başvuru veritabanı düzeyinde engellenir (geri çekilen başvuru da kayıt olarak kalır)
+  @@unique([userId, jobId])
+  @@index([jobId, status])
+}
+
+model Favorite {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  jobId     Int
+  createdAt DateTime @default(now())
+
+  user User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  VolunteerJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jobId])
+}
+
+// Alan bazlı, amaç bazlı ve dernek kapsamlı paylaşım izni. scopeKey: "ALL" veya dernek id'si.
+model ProfileConsent {
+  id            Int            @id @default(autoincrement())
+  userId        Int
+  field         String         @db.VarChar(30)
+  purpose       ConsentPurpose
+  scopeKey      String         @db.VarChar(20)
+  associationId Int?
+  granted       Boolean        @default(false)
+  updatedAt     DateTime       @updatedAt
+  createdAt     DateTime       @default(now())
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  association Association? @relation(fields: [associationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, field, purpose, scopeKey])
+}
+
+// İzin değişikliklerinin denetlenebilir geçmişi
+model ConsentLog {
+  id            Int            @id @default(autoincrement())
+  userId        Int
+  field         String         @db.VarChar(30)
+  purpose       ConsentPurpose
+  scopeKey      String         @db.VarChar(20)
+  granted       Boolean
+  createdAt     DateTime       @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+// Gönüllünün kendi eklediği (doğrulanmamış) deneyimler
+model VolunteerExperience {
+  id           Int       @id @default(autoincrement())
+  userId       Int
+  title        String    @db.VarChar(160)
+  organization String    @db.VarChar(160)
+  description  String?   @db.VarChar(1000)
+  startDate    DateTime?
+  endDate      DateTime?
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// Dernek tarafından doğrulanmış faaliyet. İlan başvurusundan ayrı bir kayıttır.
+model VolunteerActivity {
+  id               Int      @id @default(autoincrement())
+  jobApplicationId Int      @unique
+  userId           Int
+  associationId    Int
+  jobId            Int
+  title            String   @db.VarChar(200)
+  activityDate     DateTime
+  roleDescription  String?  @db.VarChar(255)
+  verifiedById     Int
+  verifiedAt       DateTime @default(now())
+
+  jobApplication JobApplication @relation(fields: [jobApplicationId], references: [id])
+  volunteer      User           @relation("ActivityVolunteer", fields: [userId], references: [id], onDelete: Cascade)
+  verifiedBy     User           @relation("ActivityVerifier", fields: [verifiedById], references: [id])
+  association    Association    @relation(fields: [associationId], references: [id])
+  job            VolunteerJob   @relation(fields: [jobId], references: [id])
+
+  @@index([userId])
+  @@index([associationId])
+}
+
+model Notification {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  type      String   @db.VarChar(50)
+  title     String   @db.VarChar(200)
+  body      String?  @db.VarChar(500)
+  link      String?  @db.VarChar(255)
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model AuditLog {
+  id         Int      @id @default(autoincrement())
+  actorId    Int?
+  action     String   @db.VarChar(80)
+  entityType String   @db.VarChar(50)
+  entityId   Int?
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+model ContentReport {
+  id            Int          @id @default(autoincrement())
+  reporterId    Int
+  jobId         Int?
+  associationId Int?
+  reason        String       @db.VarChar(500)
+  status        ReportStatus @default(OPEN)
+  resolvedById  Int?
+  resolutionNote String?     @db.VarChar(500)
+  createdAt     DateTime     @default(now())
+  resolvedAt    DateTime?
+
+  reporter    User          @relation("Reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  resolvedBy  User?         @relation("Resolver", fields: [resolvedById], references: [id])
+  job         VolunteerJob? @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  association Association?  @relation(fields: [associationId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
